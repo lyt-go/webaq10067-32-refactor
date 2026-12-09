@@ -70,3 +70,30 @@ npm run build
 - 状态流转由 `local-service.ts` 统一落盘，模块级字段校验和动作规则在
   `frontend/src/domain/<模块>.ts`，共享页面不写业务判断。
 - 想回到初始数据：清掉浏览器里 `perf-profile-desk:entries` 这一项，或调用 `resetModule(模块)`。
+
+## 确认剖面与性能基线复测
+
+- 确认剖面走 `src/domain/confirmation.ts` 的快速路径，只读写剖面与基线两个模块，
+  不扫描加载时序等大表；工作台把跨模块分析、聚合、异常检测等重活让到空闲帧，
+  大量采样存在时确认后的首帧不再被阻塞。
+- 剖面状态与基线联动分两次落盘：剖面先写，写失败整笔退回、无部分提交；
+  剖面写成功而基线写失败（如 `localStorage` 配额不足、另一笔大体量观测并发写入）时，
+  确认所用的原观察快照会存进独立存储键 `perf-profile-desk:pending-confirmations`，
+  与大体量业务数据隔离。
+- 复测入口在「性能基线」模块的「剖面确认复测清单」：复测者可凭该份实际浏览器观察
+  重跑补写（同版本基线幂等，只合并自己这一笔，不覆盖另一笔观测、当前大样本或
+  旧/新确认的同路径数据），或明确退回后用原观察重新提交。
+- 复测前会校验原观察字段（剖面名称、采集时刻、页面URL、登记编号、生效版本、负责人）
+  与确认时快照是否一致；原观察已被覆盖时拒绝补写并强制退回，真实测量不会被改写。
+
+## 本地验证
+
+```bash
+cd frontend
+# 端到端场景：正常确认、配额失败留凭据、并发大写入合并、原观察失配退回等 10 个场景
+node_modules/.bin/esbuild verify/confirmation.verify.ts --bundle --platform=node \
+  --format=esm --alias:@=./src --outfile=verify/run-verify.mjs && node verify/run-verify.mjs
+# 确认后首帧工作量对照（2500 条加载时序）
+node_modules/.bin/esbuild verify/perf.bench.ts --bundle --platform=node \
+  --format=esm --alias:@=./src --outfile=verify/run-bench.mjs && node verify/run-bench.mjs
+```

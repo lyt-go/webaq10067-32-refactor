@@ -1,7 +1,9 @@
 import { MODULE_BY_KEY } from '@/data/modules'
 import { allRows, listRows, resetRows, saveRows } from '@/data/local-store'
-import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
+import { listPendingConfirmations } from '@/data/confirmation-queue'
+import type { ActionResult, ConfirmationReplayResult, EntryRow, ModuleMeta, OverviewResult, PageResult, PendingConfirmation } from '@/data/types'
 import { domainFor } from '@/domain'
+import { confirmProfile, replayConfirmation, rejectConfirmation } from '@/domain/confirmation'
 
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
 
@@ -57,6 +59,13 @@ export function runAction(key: string, id: number, action: string): ActionResult
   const domain = domainFor(key)
   const target = domain.actionTarget(action)
   if (!target) return { ok: false, message: `${meta.entity}没有登记「${action}」这个动作` }
+
+  // 确认剖面走重构后的快速路径：只更新本模块数据，不做会被大体量时序拖慢的全量联动；
+  // 剖面与基线的两段落盘带失败凭据，可在性能基线模块复测，手录/查询/基线既有行为不变。
+  if (key === 'profile' && action === '确认剖面') {
+    return confirmProfile(id)
+  }
+
   const rows = listRows(key)
   const index = rows.findIndex((row) => Number(row.id) === id)
   if (index < 0) return { ok: false, message: `没有找到编号为 ${id} 的${meta.entity}` }
@@ -78,10 +87,6 @@ export function runAction(key: string, id: number, action: string): ActionResult
   next[index] = updated
   saveRows(key, next)
 
-  // 跨模块联动: 确认剖面后同步更新基线
-  if (key === 'profile' && action === '确认剖面') {
-    syncBaselineOnProfileConfirm(updated)
-  }
   if (key === 'bundle' && action === '确认捆包') {
     syncChunksOnBundleConfirm(updated)
   }
@@ -89,28 +94,17 @@ export function runAction(key: string, id: number, action: string): ActionResult
   return { ok: true, message: `${meta.entity}已${action}，当前状态「${target}」` }
 }
 
-function syncBaselineOnProfileConfirm(profile: EntryRow): void {
-  const version = String(profile['生效版本'] || '').trim()
-  if (!version) return
-  const baselines = listRows('baseline')
-  const hasBaseline = baselines.some(row => String(row['基线版本'] || '') === version)
-  if (!hasBaseline) {
-    const newId = Math.max(0, ...baselines.map(r => Number(r.id) || 0)) + 1
-    const baselineEntry: EntryRow = {
-      id: newId,
-      基线版本: version,
-      测量指标: 'profile_confirm_auto',
-      基线数值: '0',
-      登记编号: `BASE-${String(newId).padStart(4, '0')}`,
-      负责人: String(profile['负责人'] || 'system'),
-      生效版本: version,
-      附注: `由${profile['剖面名称']}确认时自动生成`,
-      status: '草稿',
-      pending: true,
-      abnormal: false,
-    }
-    saveRows('baseline', [...baselines, baselineEntry])
-  }
+// 确认剖面的复测清单：确认结果同步到性能基线侧，复测者从这份实际浏览器观察重跑。
+export function listProfileConfirmations(): PendingConfirmation[] {
+  return listPendingConfirmations()
+}
+
+export function replayProfileConfirmation(confirmationKey: string): ConfirmationReplayResult {
+  return replayConfirmation(confirmationKey)
+}
+
+export function rejectProfileConfirmation(confirmationKey: string, reason = ''): ConfirmationReplayResult {
+  return rejectConfirmation(confirmationKey, reason)
 }
 
 function syncChunksOnBundleConfirm(bundle: EntryRow): void {

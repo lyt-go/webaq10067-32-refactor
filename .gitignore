@@ -30,6 +30,9 @@ classes/
 *.war
 *.local
 
+# 验证脚本的打包产物（源文件 verify/*.ts 保留）
+frontend/verify/run-*.mjs
+
 # ===== 包管理器 / 构建缓存 =====
 .npm/
 .cache/
